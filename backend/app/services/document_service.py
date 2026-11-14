@@ -104,9 +104,19 @@ class DocumentService:
             "warning": row["warning"],
             "file_hash": row["file_hash"],
             "is_deleted": bool(row["is_deleted"]),
-            "chunk_count": row["chunk_count"] if "chunk_count" in keys else 0,
+            "chunk_count": self._passage_count(row, keys),
             "extractable_chars": row["extractable_chars"] if "extractable_chars" in keys else 0,
         }
+
+    @staticmethod
+    def _passage_count(row: Any, keys: Any) -> int:
+        """Prefer the live count of stored passages; the stored column is only a
+        fallback when the live field is absent (a live count of 0 is used as-is)."""
+        if "indexed_segment_count" in keys and row["indexed_segment_count"] is not None:
+            return int(row["indexed_segment_count"])
+        if "chunk_count" in keys and row["chunk_count"] is not None:
+            return int(row["chunk_count"])
+        return 0
 
     def list_documents(self) -> List[Dict[str, Any]]:
         return [self._row_to_document(row) for row in self.db.list_documents()]

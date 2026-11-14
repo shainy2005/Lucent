@@ -10,6 +10,14 @@ from typing import Any, Dict, List, Optional
 from app.config import DB_PATH
 
 
+# Read-only count of the passages actually stored for a document. Older rows can
+# hold a stale documents.chunk_count (the column was added later with DEFAULT 0),
+# so reads derive the count instead of trusting the stored value.
+_LIVE_SEGMENT_COUNT = (
+    "(SELECT COUNT(*) FROM segments WHERE segments.document_id = documents.id) AS indexed_segment_count"
+)
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -166,12 +174,12 @@ class DocumentDatabase:
         with self._lock:
             if include_deleted:
                 row = self.connection.execute(
-                    "SELECT * FROM documents WHERE id = ?",
+                    f"SELECT documents.*, {_LIVE_SEGMENT_COUNT} FROM documents WHERE id = ?",
                     (document_id,),
                 ).fetchone()
             else:
                 row = self.connection.execute(
-                    "SELECT * FROM documents WHERE id = ? AND is_deleted = 0",
+                    f"SELECT documents.*, {_LIVE_SEGMENT_COUNT} FROM documents WHERE id = ? AND is_deleted = 0",
                     (document_id,),
                 ).fetchone()
         return row
@@ -179,7 +187,8 @@ class DocumentDatabase:
     def list_documents(self) -> List[sqlite3.Row]:
         with self._lock:
             rows = self.connection.execute(
-                "SELECT * FROM documents WHERE is_deleted = 0 ORDER BY uploaded_at DESC"
+                f"SELECT documents.*, {_LIVE_SEGMENT_COUNT} FROM documents "
+                "WHERE is_deleted = 0 ORDER BY uploaded_at DESC"
             ).fetchall()
         return rows
 
