@@ -1,0 +1,3 @@
+This sample text is used for basic evaluation checks and local retrieval testing.
+It references project planning, evidence review, and trustworthy document analysis.
+The answer should include facts that are directly supported by the provided passages.
