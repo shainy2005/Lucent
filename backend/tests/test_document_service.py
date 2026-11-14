@@ -262,14 +262,14 @@ def test_java_finally_output_does_not_get_followed_by_contradictory_uncertainty(
         "Question 6: The Java program evaluates 5 / 0, catches ArithmeticException and prints "
         "'Error '. The finally block then prints 'Complete'. Correct output: Error Complete."
     )
-    _add_answer_evidence(service, evidence, page_number=7)
+    document_id = _add_answer_evidence(service, evidence, page_number=7)
     _mock_generation(
         service,
         monkeypatch,
         "The output is `Error Complete`. However, the evidence is insufficient to confirm the final output.",
     )
 
-    result = service.answer_question("Question 6: What is the Java program output?")
+    result = service.answer_question("Question 6: What is the Java program output?", [document_id])
 
     assert result["answer"] == "The output is `Error Complete`."
     assert result["confidence"] == "high"
@@ -281,13 +281,13 @@ def test_unverified_program_output_keeps_the_uncertainty_statement(service, monk
         "Question 6: A Java program divides by zero, catches ArithmeticException, and executes a finally block. "
         "The passage does not state the final printed output."
     )
-    _add_answer_evidence(service, evidence, page_number=7)
+    document_id = _add_answer_evidence(service, evidence, page_number=7)
     generated = (
         "The output is `Error Complete`. The evidence is insufficient to confirm the final output."
     )
     _mock_generation(service, monkeypatch, generated)
 
-    result = service.answer_question("Question 6: What is the Java program output?")
+    result = service.answer_question("Question 6: What is the Java program output?", [document_id])
 
     assert result["answer"] == generated
     assert result["confidence"] == "medium"
@@ -298,14 +298,14 @@ def test_answer_prompt_requires_structured_code_output_and_source_grounding(serv
         "A short code example prints a value after running each statement in sequence. "
         "The printed result is 9."
     )
-    _add_answer_evidence(service, evidence, page_number=2)
+    document_id = _add_answer_evidence(service, evidence, page_number=2)
     prompts = _mock_generation(
         service,
         monkeypatch,
         "Direct answer: The output is 9.\nExplanation: The passage states the printed result is 9.\nExecution steps:\n1. Run the statements.\nOutput:\n```text\n9\n```",
     )
 
-    service.answer_question("What is the Java code output?")
+    service.answer_question("What is the Java code output?", [document_id])
 
     assert "Direct answer:, Explanation:, Execution steps:, Output:" in prompts["user"]
     assert "Do not invent sources, page numbers, quotations, or facts" in prompts["user"]
@@ -317,14 +317,14 @@ def test_java_hidden_result_field_answer_uses_subclass_field_and_prompt_explains
         "The square and cube print statements are declared in Child and read result there. "
         "The Child field hides the Parent field. Correct output: Square: 9 Cube: 9."
     )
-    _add_answer_evidence(service, evidence, page_number=5)
+    document_id = _add_answer_evidence(service, evidence, page_number=5)
     prompts = _mock_generation(
         service,
         monkeypatch,
         "The output is **Square: 9 Cube: 9**. The Child field hides the Parent field, and the print statements declared in Child read Child.result.",
     )
 
-    result = service.answer_question("Question 5: Explain the Java result field and output.")
+    result = service.answer_question("Question 5: Explain the Java result field and output.", [document_id])
 
     assert result["answer"].startswith("The output is **Square: 9 Cube: 9**.")
     assert "field hiding" in prompts["system"].lower()

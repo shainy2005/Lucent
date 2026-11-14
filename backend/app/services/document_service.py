@@ -282,10 +282,19 @@ class DocumentService:
         return []
 
     def _scoped_document_ids(self, document_ids: Optional[List[str]]) -> List[str]:
-        available = {row["id"]: row for row in self.db.list_documents()}
+        """Return the requested IDs that belong to active documents.
+
+        A missing (None) or empty selection means zero documents. It is never
+        expanded to the whole library, and unknown or deleted IDs are dropped
+        rather than widening the scope.
+        """
         if not document_ids:
-            return list(available.keys())
-        scoped = [document_id for document_id in document_ids if document_id in available]
+            return []
+        available = {row["id"] for row in self.db.list_documents()}
+        scoped: List[str] = []
+        for document_id in document_ids:
+            if document_id in available and document_id not in scoped:
+                scoped.append(document_id)
         return scoped
 
     def retrieve(
@@ -362,13 +371,22 @@ class DocumentService:
     ) -> Dict[str, Any]:
         scoped_ids = self._scoped_document_ids(document_ids)
         if not scoped_ids:
+            if document_ids:
+                answer = (
+                    "None of the selected documents are available. They may have been deleted. "
+                    "Select at least one document from Your Library to start asking questions."
+                )
+                warning = "None of the selected documents are available."
+            else:
+                answer = "No documents are selected. Select at least one document from Your Library to start asking questions."
+                warning = "No documents were selected for this question."
             result = {
-                "answer": "No indexed documents are available in the selected scope. Upload a PDF with extractable text to get started.",
+                "answer": answer,
                 "citations": [],
                 "evidence_summary": "No sources available.",
                 "confidence": "low",
                 "model_used": "none",
-                "warnings": ["No documents were available for this question."],
+                "warnings": [warning],
                 "contributing_documents": [],
                 "session_id": session_id,
                 "retrieval_mode": "none",

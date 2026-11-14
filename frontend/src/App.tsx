@@ -26,7 +26,15 @@ import ComparePage from './ComparePage'
 import ExportActions from './ExportActions'
 import { buildAnswerWithSources, buildCitationTarget, getFollowUpQuestions, parseAnswerSections } from './lib/answer-format'
 import { apiFetch, apiJson, API_BASE, fileUrl, parseApiError } from './lib/api'
-import { documentPagePath, toggleDocumentSelection } from './lib/document-library'
+import {
+  buildAskRequestBody,
+  documentPagePath,
+  getAskAvailability,
+  initialDocumentSelection,
+  reconcileSelection,
+  resolveAskScope,
+  toggleDocumentSelection,
+} from './lib/document-library'
 import { buildAnswerExport, buildOverviewExport } from './lib/export'
 import { getSummaryPresentation } from './lib/summary-view'
 import { applyTheme, defaultTheme, isHexColor, normalizeHex, readStoredTheme, themePalettes } from './lib/theme'
@@ -69,7 +77,7 @@ function formatDate(value: string) {
 function App() {
   const [theme, setTheme] = useState<ThemeSettings>(() => readStoredTheme())
   const [documents, setDocuments] = useState<DocumentItem[]>([])
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedIds, setSelectedIds] = useState<string[]>(initialDocumentSelection)
   const [libraryQuery, setLibraryQuery] = useState('')
   const [status, setStatus] = useState('')
   const [notice, setNotice] = useState('')
@@ -115,10 +123,8 @@ function App() {
       const nextDocuments = await apiJson<DocumentItem[]>('/documents')
       setDocuments(nextDocuments)
       setStatus('')
-      setSelectedIds((current) => {
-        const active = nextDocuments.filter((doc) => current.includes(doc.id)).map((doc) => doc.id)
-        return active.length ? active : nextDocuments.map((doc) => doc.id)
-      })
+      // Keep only still-valid selections; never select documents automatically.
+      setSelectedIds((current) => reconcileSelection(current, nextDocuments))
       setBackendHealth('ok')
     } catch (error) {
       setStatus((error as Error).message)
@@ -420,7 +426,19 @@ function LibraryPage({
           <Search size={16} />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by name or status" />
         </label>
-        <Link className="text-link" to="/ask">Ask across {selectedIds.length} selected</Link>
+        <div className="hero-actions" aria-live="polite">
+          <span className="empty-caption">
+            {selectedIds.length
+              ? `${selectedIds.length} document${selectedIds.length === 1 ? '' : 's'} selected`
+              : 'No documents selected. Use Select on a document to add it to Ask.'}
+          </span>
+          {selectedIds.length ? (
+            <>
+              <button className="secondary-button" type="button" onClick={() => onSelect([])}>Clear selection</button>
+              <Link className="text-link" to="/ask">Ask across {selectedIds.length} selected</Link>
+            </>
+          ) : null}
+        </div>
       </div>
 
       <div
@@ -451,7 +469,8 @@ function LibraryPage({
                   <button
                     type="button"
                     className="selection-toggle"
-                    aria-label={selectedIds.includes(document.id) ? 'Deselect document' : 'Select document'}
+                    aria-label={selectedIds.includes(document.id) ? `Deselect ${document.name}` : `Select ${document.name}`}
+                    aria-pressed={selectedIds.includes(document.id)}
                     onClick={() => toggleSelection(document.id)}
                   >
                     {selectedIds.includes(document.id) ? 'Selected' : 'Select'}
@@ -768,7 +787,10 @@ function AskPage({
   const [sessionTurns, setSessionTurns] = useState<ResearchSession['turns']>([])
   const [sessionId, setSessionId] = useState('')
   const [sessionTitle, setSessionTitle] = useState('Untitled research')
+  const [sessionScopeIds, setSessionScopeIds] = useState<string[] | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const askScope = resolveAskScope(selectedIds, documents)
+  const askAvailability = getAskAvailability(selectedIds, documents)
 
   useEffect(() => {
     void loadSessions()
@@ -783,14 +805,15 @@ function AskPage({
     }
   }
 
-  async function ensureSession() {
+  async function ensureSession(scope: string[]) {
     if (sessionId) return sessionId
     const created = await apiJson<ResearchSession>('/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: sessionTitle.trim() || 'Untitled research', document_ids: selectedIds }),
+      body: JSON.stringify({ title: sessionTitle.trim() || 'Untitled research', document_ids: scope }),
     })
     setSessionId(created.id)
+    setSessionScopeIds(created.document_ids)
     await loadSessions()
     return created.id
   }
@@ -800,12 +823,14 @@ function AskPage({
     setSessionTurns([])
     setResult(null)
     setCurrentQuestion('')
+    setSessionScopeIds(null)
     if (!nextSessionId) return
 
     try {
       const selectedSession = await apiJson<ResearchSession>(`/sessions/${nextSessionId}`)
       setSessionTitle(selectedSession.title)
-      onSelect(selectedSession.document_ids.filter((id) => documents.some((document) => document.id === id)))
+      // Show the session's saved scope for reference only; it does not replace the current selection.
+      setSessionScopeIds(selectedSession.document_ids)
       setSessionTurns(selectedSession.turns)
       const latestTurn = selectedSession.turns.at(-1)
       if (latestTurn) {
@@ -827,10 +852,15 @@ function AskPage({
   }
 
   async function handleAsk(submittedQuestion = question) {
-    const activeIds = selectedIds.length ? selectedIds : documents.map((doc) => doc.id)
+    // Only the explicitly selected, still-available documents. Never all documents.
+    const activeIds = resolveAskScope(selectedIds, documents)
     const normalizedQuestion = submittedQuestion.trim()
-    if (!normalizedQuestion || activeIds.length === 0) {
-      setError('Choose at least one document and ask a question.')
+    if (activeIds.length === 0) {
+      setError(askAvailability.message)
+      return
+    }
+    if (!normalizedQuestion) {
+      setError('Type a question to ask about the selected documents.')
       return
     }
     abortRef.current?.abort()
@@ -840,11 +870,11 @@ function AskPage({
     setError('')
     setCopyFeedback('')
     try {
-      const activeSession = await ensureSession()
+      const activeSession = await ensureSession(activeIds)
       const response = await apiFetch('/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: normalizedQuestion, document_ids: activeIds, top_k: 5, session_id: activeSession }),
+        body: JSON.stringify(buildAskRequestBody(normalizedQuestion, activeIds, activeSession, 5)),
         signal: controller.signal,
       })
       const payload = await response.json() as QuestionResult & { detail?: string }
@@ -898,7 +928,12 @@ function AskPage({
     }
   }
 
-  const selectedDocs = documents.filter((document) => selectedIds.includes(document.id))
+  const selectedDocs = askScope
+    .map((id) => documents.find((document) => document.id === id))
+    .filter((document): document is DocumentItem => Boolean(document))
+  const sessionScopeNames = (sessionScopeIds ?? []).map((id) => (
+    documents.find((document) => document.id === id)?.name ?? 'Removed document'
+  ))
   const activeSession = sessions.find((item) => item.id === sessionId)
   const followUpQuestions = result ? getFollowUpQuestions(currentQuestion, result.answer, result.citations) : []
 
@@ -907,7 +942,11 @@ function AskPage({
       <section className="card page-card question-panel">
         <p className="eyebrow">Ask</p>
         <h2>Ask your documents</h2>
-        <p className="lede">Scope: {selectedDocs.length ? `${selectedDocs.length} selected` : 'all indexed documents'}.</p>
+        <p className="lede">
+          Scope: {selectedDocs.length
+            ? `${selectedDocs.length} selected document${selectedDocs.length === 1 ? '' : 's'}`
+            : 'no documents selected'}.
+        </p>
 
         <div className="toolbar">
           <label className="theme-group" style={{ marginTop: 0, width: '100%' }}>
@@ -930,11 +969,27 @@ function AskPage({
 
         <div className="selected-docs-wrap">
           {selectedDocs.length ? selectedDocs.map((doc) => (
-            <button key={doc.id} className="tag-chip" type="button" onClick={() => onSelect(selectedIds.filter((id) => id !== doc.id))}>
+            <button
+              key={doc.id}
+              className="tag-chip"
+              type="button"
+              aria-label={`Remove ${doc.name} from the question scope`}
+              onClick={() => onSelect(selectedIds.filter((id) => id !== doc.id))}
+            >
               {doc.name} <X size={14} />
             </button>
-          )) : <span className="empty-caption">All indexed documents will be searched unless you select a subset in the library.</span>}
+          )) : (
+            <span className="empty-caption" role="status">
+              {askAvailability.message} <Link className="text-link" to="/library">Open Your Library</Link>
+            </span>
+          )}
         </div>
+        {sessionScopeIds ? (
+          <p className="empty-caption">
+            This session was started with: {sessionScopeNames.length ? sessionScopeNames.join(', ') : 'no saved documents'}.
+            New questions use your current selection above.
+          </p>
+        ) : null}
 
         <label className="question-box" htmlFor="question-input">
           <textarea
@@ -947,7 +1002,13 @@ function AskPage({
         </label>
 
         <div className="ask-actions">
-          <button className="primary-button" type="button" onClick={() => void handleAsk()} disabled={loading}>
+          <button
+            className="primary-button"
+            type="button"
+            onClick={() => void handleAsk()}
+            disabled={loading || !askAvailability.canAsk}
+            title={askAvailability.canAsk ? undefined : askAvailability.message}
+          >
             {loading ? 'Searching evidence...' : 'Ask Lucent'}
           </button>
           <button className="secondary-button" type="button" onClick={() => {
@@ -960,6 +1021,7 @@ function AskPage({
             setCopyFeedback('')
             setError('')
             setSessionId('')
+            setSessionScopeIds(null)
           }}>
             New question
           </button>
@@ -1025,7 +1087,7 @@ function AskPage({
                       className="follow-up-button"
                       key={suggestion}
                       type="button"
-                      disabled={loading}
+                      disabled={loading || !askAvailability.canAsk}
                       onClick={() => {
                         setQuestion(suggestion)
                         void handleAsk(suggestion)
