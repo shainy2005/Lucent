@@ -1,18 +1,29 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-palette="soft-blue" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Lucent — a local-first document research workspace." />
     <title>Lucent — Clarity in every document.</title>
     <script>
+      // Apply the saved theme before first paint so there is no colour flash.
       (function () {
         try {
           var saved = JSON.parse(localStorage.getItem('lucent-theme') || '{}')
-          var mode = saved.mode === 'light' || saved.mode === 'dark' ? saved.mode : null
-          var resolved = mode || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-          document.documentElement.dataset.theme = resolved
-          document.documentElement.style.colorScheme = resolved
+          var legacy = { 'sky-blue': 'soft-blue', 'ocean-blue': 'ocean', mint: 'sage' }
+          var palettes = ['soft-blue', 'midnight', 'lavender', 'sage', 'rose', 'warm-neutral', 'ocean', 'graphite']
+          var color = legacy[saved.color] || saved.color
+          var mode = saved.mode === 'dark' || saved.mode === 'system' ? saved.mode : 'light'
+          var resolved = mode === 'system'
+            ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+            : mode
+          var root = document.documentElement
+          root.dataset.palette = palettes.indexOf(color) >= 0 ? color : 'soft-blue'
+          root.dataset.theme = resolved
+          root.style.colorScheme = resolved
+          var prefs = JSON.parse(localStorage.getItem('lucent-prefs') || '{}')
+          if (prefs.reduceMotion === true) root.dataset.motion = 'reduced'
         } catch (error) {}
       })()
     </script>

@@ -1,5 +1,13 @@
 export type ThemeMode = 'light' | 'dark' | 'system'
-export type ThemeColor = 'sky-blue' | 'ocean-blue' | 'lavender' | 'mint' | 'rose' | 'warm-neutral' | 'midnight'
+export type ThemeColor =
+  | 'soft-blue'
+  | 'midnight'
+  | 'lavender'
+  | 'sage'
+  | 'rose'
+  | 'warm-neutral'
+  | 'ocean'
+  | 'graphite'
 
 export interface DocumentItem {
   id: string
@@ -45,10 +53,11 @@ export interface ThemeSettings {
 }
 
 export interface ThemePalette {
-  tint: string
-  lightAccent: string
-  darkAccent: string
   label: string
+  description: string
+  /** Preview swatches: [background, sidebar, surface, accent] for light and dark. */
+  light: [string, string, string, string]
+  dark: [string, string, string, string]
 }
 
 export interface RuntimeStatus {
@@ -101,6 +110,19 @@ export interface ResearchSession {
   turns: SessionTurn[]
 }
 
+export interface SummarySection {
+  heading: string
+  points: string[]
+  pages: number[]
+}
+
+export interface SummaryTerm {
+  term: string
+  definition: string
+}
+
+export type SummaryLength = 'auto' | 'short' | 'detailed'
+
 export interface SummaryResult {
   document_id: string
   overview: string
@@ -111,6 +133,33 @@ export interface SummaryResult {
   coverage_note: string
   model_used: string
   cached: boolean
+  title?: string
+  sections?: SummarySection[]
+  terms?: SummaryTerm[]
+  instructions?: string
+  length?: SummaryLength | string
+  word_count?: number
+  saved?: boolean
+  source?: 'saved' | 'legacy' | 'generated'
+  summary_version?: number | null
+  status?: 'complete' | 'partial' | null
+  created_at?: string | null
+  version_id?: string | null
+  legacy?: boolean
+  is_current?: boolean
+}
+
+export interface SummaryVersionInfo {
+  version_id: string
+  created_at: string
+  status: string
+  summary_version: number
+  title: string
+  instructions: string
+  length: string
+  word_count: number
+  legacy: boolean
+  is_current: boolean
 }
 
 export interface DocumentOverviewResult {

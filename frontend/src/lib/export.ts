@@ -405,6 +405,45 @@ export function downloadExport(
   }
 }
 
+export interface SummaryExportInput {
+  documentName: string
+  title: string
+  paragraphs: string[]
+  sections: Array<{ heading: string; points: string[]; pages: number[] }>
+  terms: Array<{ term: string; definition: string }>
+  sources: CitationItem[]
+  status: 'complete' | 'partial'
+  coverageNote: string
+  instructions: string
+}
+
+export function buildSummaryMarkdown(summary: SummaryExportInput): string {
+  if (!summary.paragraphs.join('').trim()) throw new Error('There is no summary content to export.')
+  const lines = [
+    `# ${escapeMarkdown(summary.title)}`,
+    '',
+    `Document: ${escapeMarkdown(summary.documentName)}`,
+    ...(summary.instructions ? ['', `Summary request: ${escapeMarkdown(summary.instructions)}`] : []),
+    ...(summary.status === 'partial' ? ['', `**Partial summary.** ${escapeMarkdown(summary.coverageNote)}`] : []),
+    '',
+    '## Summary',
+    '',
+    ...summary.paragraphs.flatMap((paragraph) => [escapeMarkdown(paragraph), '']),
+  ]
+  for (const section of summary.sections) {
+    lines.push(`## ${escapeMarkdown(section.heading)}`, '')
+    for (const point of section.points) lines.push(`- ${escapeMarkdown(point)}`)
+    lines.push('')
+  }
+  if (summary.terms.length) {
+    lines.push('## Important Terms', '')
+    for (const term of summary.terms) lines.push(`- **${escapeMarkdown(term.term)}:** ${escapeMarkdown(term.definition)}`)
+    lines.push('')
+  }
+  lines.push('## Sources', '', ...citationSection(summary.sources, false))
+  return lines.join('\n').trim() + '\n'
+}
+
 export function buildOverviewExport(overview: DocumentOverviewResult): string {
   return buildOverviewMarkdown(overview)
 }
