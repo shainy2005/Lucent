@@ -28,7 +28,7 @@ def test_summary_generation_sets_output_budget(monkeypatch):
     assert result == '{"overview":"Grounded summary."}'
     # 8192 tokens: the old 4096 window silently truncated long prompts.
     assert requests[0]["payload"]["options"]["num_ctx"] == 8192
-    assert requests[0]["payload"]["options"]["num_predict"] == 1400
+    assert requests[0]["payload"]["options"]["num_predict"] == 2600
     assert requests[0]["payload"]["format"] == "json"
 
 

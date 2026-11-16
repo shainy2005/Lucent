@@ -425,7 +425,8 @@ class DocumentService:
 
         context = "\n\n".join(
             (
-                f"[Source {index + 1}] Document: {entry['document_name']} | Page {entry['page_number']} | ID {entry['segment_id']}\n"
+                # No internal passage IDs here: the model copied them into answers.
+                f"[Source {index + 1}] Document: {entry['document_name']} | Page {entry['page_number']}\n"
                 f"{entry['text']}"
             )
             for index, entry in enumerate(relevant)
@@ -1019,6 +1020,7 @@ class DocumentService:
         draft: Optional[Dict[str, Any]] = None
 
         if generation_available:
+            part_notes: List[Dict[str, Any]] = []
             try:
                 if len(groups) == 1:
                     material = "\n\n".join(f"[p.{item['page_number']}] {item['text']}" for item in groups[0])
@@ -1031,6 +1033,7 @@ class DocumentService:
                         notes = self._summary_call(
                             summary_mod.build_map_prompt(evidence, pages, instructions), summary_mod.parse_notes, notes=True
                         )
+                        part_notes.append({**notes, "pages": pages})
                         blocks.append((pages, summary_mod.notes_block(index, pages, notes)))
                     # Condense notes until they fit in one compose prompt (bounded).
                     for _level in range(3):
@@ -1056,7 +1059,10 @@ class DocumentService:
                     summary_mod.build_compose_prompt(document["name"], material, kind, target, instructions),
                     summary_mod.parse_summary,
                 )
-                draft = summary_mod.finalize(parsed, source_text, indexed_pages, target, length, bool(instructions))
+                draft = summary_mod.finalize(
+                    parsed, source_text, indexed_pages, target, length, bool(instructions),
+                    parts=part_notes, instructions=instructions,
+                )
                 model_used = self.client.model
             except SummaryGenerationError:
                 logger.warning("Summary generation failed; using an extractive fallback.")

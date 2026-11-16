@@ -118,7 +118,9 @@ class OllamaClient:
         return self._generate(
             system_prompt,
             user_prompt,
-            {"temperature": 0.2, "num_ctx": GENERATION_NUM_CTX, "num_predict": 1400},
+            # A full structured summary (overview + sections + terms) can need
+            # about 1,900 tokens; 1,400 truncated real summaries.
+            {"temperature": 0.2, "num_ctx": GENERATION_NUM_CTX, "num_predict": 2600},
             response_format="json",
         )
 

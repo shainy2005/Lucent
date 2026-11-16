@@ -212,6 +212,55 @@ def test_long_documents_are_condensed_then_composed(service, monkeypatch):
     assert result["status"] == "complete"
 
 
+def test_a_part_left_out_by_the_model_is_added_from_its_own_notes(service, monkeypatch):
+    pages = [(1, "SDNPART " + NETWORK_TEXT * 12), (2, "Simple Network Management Protocol SNMP uses UDP and MIB objects. " * 60)]
+    document_id = _document(service, pages, name="Coverage")
+
+    def respond(prompt):
+        if "Extract study notes" in prompt and "SNMP uses UDP" in prompt:
+            return json.dumps({"topic": "SNMP management protocol", "points": ["SNMP uses UDP as its transport.", "SNMP reads MIB objects."], "terms": []})
+        if "Extract study notes" in prompt:
+            return json.dumps({"topic": "Software Defined Networking", "points": ["The SDN controller installs flow rules."], "terms": []})
+        # The model only writes about SDN and forgets SNMP.
+        return json.dumps({"title": "SDN", "overview": "SDN separates the control plane.", "sections": [
+            {"heading": "Software Defined Networking", "points": ["The controller installs flow rules in switches."], "pages": [1]}
+        ], "terms": []})
+
+    _model(service, monkeypatch, respond)
+    result = service.summarize_document(document_id)
+
+    headings = [section["heading"] for section in result["sections"]]
+    assert "SNMP management protocol" in headings
+    added = result["sections"][headings.index("SNMP management protocol")]
+    assert added["points"] == ["SNMP uses UDP as its transport.", "SNMP reads MIB objects."]
+    assert added["pages"] == [2]
+
+
+def test_coverage_safeguard_respects_narrowing_instructions():
+    draft = {"title": "T", "overview": "SDN separates planes.", "sections": [
+        {"heading": "SDN", "points": ["The controller installs flow rules."], "pages": [1]}], "terms": []}
+    parts = [{"topic": "SNMP protocol", "points": ["SNMP uses UDP transport.", "SNMP reads MIB objects."], "pages": [2]}]
+    common = dict(source_text="x", valid_pages=[1, 2], target=(100, 180), length="auto", parts=parts)
+    exam = summary_mod.finalize(draft, has_instructions=True, instructions="Give me an exam-oriented summary", **common)
+    narrow = summary_mod.finalize(draft, has_instructions=True, instructions="Focus only on SDN", **common)
+    assert "SNMP protocol" in [s["heading"] for s in exam["sections"]]
+    assert "SNMP protocol" not in [s["heading"] for s in narrow["sections"]]
+
+
+def test_long_headings_are_shortened_at_a_word_boundary():
+    heading = "Internet of Things, Machine-to-Machine, Software-Defined Networking and Network Function Virtualization"
+    short = summary_mod.shorten(heading, 90)
+    assert short.endswith("…") and len(short) <= 91
+    assert "Virtualizati…" not in short
+
+
+def test_one_sentence_per_line_overview_becomes_paragraphs():
+    text = "\n".join(f"Sentence number {index} explains a concept." for index in range(7))
+    result = summary_mod.paragraphs(text)
+    assert "\n\n" in result
+    assert all(part.count(".") >= 2 for part in result.split("\n\n"))
+
+
 def test_instructions_are_cleaned_and_capped():
     assert summary_mod.clean_instructions("  Explain simply  ") == "Explain simply"
     assert len(summary_mod.clean_instructions("x" * 5000)) == summary_mod.MAX_INSTRUCTION_CHARS
