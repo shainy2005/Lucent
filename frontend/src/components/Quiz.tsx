@@ -138,7 +138,7 @@ export default function Quiz({ result, onRegenerate, regenerating }: {
         <span>{score.answered} answered</span>
       </div>
       <ProgressBar value={((index + 1) / items.length) * 100} label="Quiz progress" />
-      <div className="question-dots" role="tablist" aria-label="Questions">
+      <div className="question-dots" role="group" aria-label="Jump to question">
         {items.map((_, dotIndex) => (
           <button
             key={dotIndex}

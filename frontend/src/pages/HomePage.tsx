@@ -115,12 +115,12 @@ export default function HomePage() {
         <section className="stack">
           {actions.map((action) => (
             <Link key={action.to} to={action.to} className="card card-interactive action-card">
-              <div className="cluster" style={{ justifyContent: 'space-between' }}>
-                <span className="stat-icon">{action.icon}</span>
-                <ArrowRight className="arrow" size={18} />
-              </div>
-              <strong>{action.title}</strong>
-              <p>{action.text}</p>
+              <span className="stat-icon">{action.icon}</span>
+              <span className="action-card-text">
+                <strong>{action.title}</strong>
+                <p>{action.text}</p>
+              </span>
+              <ArrowRight className="arrow" size={18} />
             </Link>
           ))}
         </section>

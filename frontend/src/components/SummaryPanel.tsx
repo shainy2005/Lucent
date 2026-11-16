@@ -249,7 +249,7 @@ export default function SummaryPanel({ document, onOpenPage }: { document: Docum
               </div>
               <ProgressBar indeterminate label="Generating summary" />
               <p className="small muted">
-                Lucent reads every indexed page of this {plural(document.page_count, 'page')} PDF. Longer documents are condensed part by part,
+                Lucent reads every indexed page of this {document.page_count}-page PDF. Longer documents are condensed part by part,
                 which can take a few minutes on a local model. You can keep using other pages meanwhile.
               </p>
               <SkeletonLines lines={4} />
