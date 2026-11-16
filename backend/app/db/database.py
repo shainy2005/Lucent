@@ -110,6 +110,28 @@ class DocumentDatabase:
                 )
                 """
             )
+            # Add-only, versioned summary storage. Rows are only ever inserted, never
+            # updated, so a failed or degraded regeneration cannot overwrite a saved
+            # summary. The legacy document_summaries table is left as it is.
+            self.connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS summary_versions (
+                    id TEXT PRIMARY KEY,
+                    document_id TEXT NOT NULL,
+                    format_version INTEGER NOT NULL,
+                    content_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    coverage_json TEXT NOT NULL DEFAULT '{}',
+                    model_used TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(document_id) REFERENCES documents(id)
+                )
+                """
+            )
+            self.connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_summary_versions_document "
+                "ON summary_versions(document_id, created_at)"
+            )
             self.connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_segments_document ON segments(document_id)"
             )
@@ -287,6 +309,10 @@ class DocumentDatabase:
                 "DELETE FROM document_summaries WHERE document_id = ?",
                 (document_id,),
             )
+            self.connection.execute(
+                "DELETE FROM summary_versions WHERE document_id = ?",
+                (document_id,),
+            )
             self.connection.commit()
 
     def create_session(self, title: str, document_ids: List[str]) -> sqlite3.Row:
@@ -428,6 +454,63 @@ class DocumentDatabase:
                 (document_id,),
             ).fetchone()
         return row
+
+    def add_summary_version(
+        self,
+        document_id: str,
+        format_version: int,
+        content: Dict[str, Any],
+        status: str,
+        coverage: Dict[str, Any],
+        model_used: str,
+    ) -> str:
+        """Insert a new summary version. Existing versions are never modified."""
+        if status not in {"complete", "partial"}:
+            raise ValueError("Summary status must be 'complete' or 'partial'.")
+        version_id = str(uuid.uuid4())
+        with self._lock:
+            self.connection.execute(
+                """
+                INSERT INTO summary_versions (
+                    id, document_id, format_version, content_json, status, coverage_json, model_used, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    version_id,
+                    document_id,
+                    format_version,
+                    json.dumps(content, ensure_ascii=False),
+                    status,
+                    json.dumps(coverage, ensure_ascii=False),
+                    model_used,
+                    utc_now(),
+                ),
+            )
+            self.connection.commit()
+        return version_id
+
+    def get_latest_summary_version(self, document_id: str, status: str) -> Optional[sqlite3.Row]:
+        """Newest version of a document with the given status ('complete' or 'partial')."""
+        with self._lock:
+            row = self.connection.execute(
+                """
+                SELECT * FROM summary_versions
+                WHERE document_id = ? AND status = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (document_id, status),
+            ).fetchone()
+        return row
+
+    def list_summary_versions(self, document_id: str) -> List[sqlite3.Row]:
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT * FROM summary_versions WHERE document_id = ? ORDER BY created_at ASC, rowid ASC",
+                (document_id,),
+            ).fetchall()
+        return rows
 
     def close(self) -> None:
         with self._lock:

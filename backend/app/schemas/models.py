@@ -143,6 +143,21 @@ class SummaryResponse(BaseModel):
     model_used: str
     coverage_note: str = ""
     cached: bool = False
+    # Added in Phase 3A. All optional, so existing clients are unaffected.
+    saved: bool = False
+    source: Literal["saved", "legacy", "generated"] = "generated"
+    summary_version: Optional[int] = None
+    status: Optional[Literal["complete", "partial"]] = None
+    created_at: Optional[str] = None
+    version_id: Optional[str] = None
+    legacy: bool = False
+    # True when this is the summary GET returns (the one shown on reopening).
+    is_current: bool = False
+
+
+class SavedSummaryEnvelope(BaseModel):
+    document_id: str
+    summary: Optional[SummaryResponse] = None
 
 
 class OverviewRequest(BaseModel):

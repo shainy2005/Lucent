@@ -40,6 +40,9 @@ SYSTEM_PROMPT = (
 
 STUDY_TOOLS = {"smart-notes", "mcq", "flashcards", "quiz"}
 SUMMARY_VERSION = 2
+# Format of summaries written to summary_versions. Phase 3A keeps the existing
+# generator, so new rows use the same content format as legacy v2 rows.
+SUMMARY_FORMAT_VERSION = 2
 SUMMARY_BATCH_CHARS = 5500
 SUMMARY_REDUCE_BATCH_SIZE = 4
 logger = logging.getLogger(__name__)
@@ -59,6 +62,14 @@ class OverviewOutputError(ValueError):
 
 class ComparisonOutputError(ValueError):
     pass
+
+
+class SummaryInProgressError(RuntimeError):
+    """A summary for this document is already being generated."""
+
+
+class SummaryGenerationError(RuntimeError):
+    """A fresh summary could not be generated completely; nothing was saved."""
 
 
 _UNCERTAINTY_CLAIM = re.compile(
@@ -90,6 +101,8 @@ class DocumentService:
         self.client = client or ollama_client
         self._index_lock = Lock()
         self._indexing: set[str] = set()
+        self._summary_lock = Lock()
+        self._summarizing: set[str] = set()
 
     def _row_to_document(self, row: Any) -> Dict[str, Any]:
         keys = row.keys()
@@ -736,29 +749,163 @@ class DocumentService:
         result["session_id"] = session_id
         return result
 
-    def summarize_document(self, document_id: str, use_cache: bool = True) -> Dict[str, Any]:
+    def get_saved_summary(self, document_id: str) -> Optional[Dict[str, Any]]:
+        """Return the current saved summary without calling the model.
+
+        Priority, so a partial result can never hide a complete one:
+        1. the newest complete summary_versions row;
+        2. a complete legacy document_summaries row (v1 or v2, returned as-is);
+        3. otherwise the newest partial summary, new or legacy.
+        """
+        if self.db.get_document(document_id) is None:
+            raise ValueError("Document not found.")
+
+        complete = self.db.get_latest_summary_version(document_id, "complete")
+        if complete is not None:
+            return self._summary_version_payload(complete)
+
+        legacy = self.db.get_summary(document_id)
+        if legacy is not None and not legacy["is_partial"]:
+            return self._legacy_summary_payload(legacy)
+
+        partial = self.db.get_latest_summary_version(document_id, "partial")
+        if partial is not None and (legacy is None or str(partial["created_at"]) >= str(legacy["created_at"])):
+            return self._summary_version_payload(partial)
+        if legacy is not None:
+            return self._legacy_summary_payload(legacy)
+        return None
+
+    @staticmethod
+    def _summary_version_payload(version: Any) -> Dict[str, Any]:
+        content = json.loads(version["content_json"])
+        coverage = json.loads(version["coverage_json"] or "{}")
+        return {
+            "document_id": version["document_id"],
+            "overview": content.get("overview", ""),
+            "key_points": content.get("key_points", []),
+            "findings": content.get("findings", ""),
+            "citations": content.get("citations", []),
+            "is_partial": version["status"] == "partial",
+            "coverage_note": coverage.get("coverage_note", ""),
+            "model_used": version["model_used"],
+            "cached": True,
+            "saved": True,
+            "source": "saved",
+            "summary_version": int(version["format_version"]),
+            "status": version["status"],
+            "created_at": version["created_at"],
+            "version_id": version["id"],
+            "legacy": False,
+            "is_current": True,
+        }
+
+    @staticmethod
+    def _legacy_summary_payload(legacy: Any) -> Dict[str, Any]:
+        return {
+            "document_id": legacy["document_id"],
+            "overview": legacy["overview"],
+            "key_points": json.loads(legacy["key_points"]),
+            "findings": legacy["findings"],
+            "citations": json.loads(legacy["citations"]),
+            "is_partial": bool(legacy["is_partial"]),
+            "coverage_note": legacy["coverage_note"],
+            "model_used": legacy["model_used"],
+            "cached": True,
+            "saved": True,
+            "source": "legacy",
+            "summary_version": int(legacy["summary_version"]),
+            "status": "partial" if legacy["is_partial"] else "complete",
+            "created_at": legacy["created_at"],
+            "version_id": None,
+            "legacy": True,
+            "is_current": True,
+        }
+
+    def summarize_document(self, document_id: str, refresh: bool = False) -> Dict[str, Any]:
+        """Return the saved summary, or generate one.
+
+        Without ``refresh`` this keeps the original behaviour: an existing saved
+        summary (including a legacy v1/v2 row) is returned and the model is not
+        called. With ``refresh`` a fresh summary is always generated.
+
+        Only a fully generated summary is saved, as a new version. A degraded
+        result (model unavailable, or any section that could not be summarized)
+        is never saved, so it can never replace an existing summary.
+        """
         document = self.db.get_document(document_id)
         if document is None:
             raise ValueError("Document not found.")
+
+        if not refresh:
+            saved = self.get_saved_summary(document_id)
+            if saved is not None:
+                return saved
+
         segments = self.db.fetch_segments_for_document(document_id)
         if not segments:
             raise ValueError("This document has no indexed text to summarize.")
 
-        if use_cache:
-            cached = self.db.get_summary(document_id)
-            if cached and cached["summary_version"] == SUMMARY_VERSION:
-                return {
-                    "document_id": document_id,
-                    "overview": cached["overview"],
-                    "key_points": json.loads(cached["key_points"]),
-                    "findings": cached["findings"],
-                    "citations": json.loads(cached["citations"]),
-                    "is_partial": bool(cached["is_partial"]),
-                    "coverage_note": cached["coverage_note"],
-                    "model_used": cached["model_used"],
-                    "cached": True,
-                }
+        with self._summary_lock:
+            if document_id in self._summarizing:
+                raise SummaryInProgressError("A summary for this document is already being generated. Please wait.")
+            self._summarizing.add(document_id)
+        try:
+            payload, degraded = self._generate_summary(document, segments)
+        finally:
+            with self._summary_lock:
+                self._summarizing.discard(document_id)
 
+        if degraded:
+            if refresh:
+                raise SummaryGenerationError(
+                    "Lucent could not generate a complete new summary. Your saved summary has not been changed. "
+                    "Check that Ollama is running, then try again."
+                )
+            # First-time request with nothing saved: keep returning the best-effort
+            # result as before, but never save it.
+            return {
+                **payload,
+                "saved": False,
+                "source": "generated",
+                "status": "partial",
+                "legacy": False,
+                "is_current": False,
+            }
+
+        status = "partial" if payload["is_partial"] else "complete"
+        version_id = self.db.add_summary_version(
+            document_id,
+            SUMMARY_FORMAT_VERSION,
+            {
+                "overview": payload["overview"],
+                "key_points": payload["key_points"],
+                "findings": payload["findings"],
+                "citations": payload["citations"],
+            },
+            status,
+            {"coverage_note": payload["coverage_note"], "is_partial": payload["is_partial"]},
+            payload["model_used"],
+        )
+        stored = self.db.get_latest_summary_version(document_id, status)
+        current = self.get_saved_summary(document_id)
+        return {
+            **payload,
+            "cached": False,
+            "saved": True,
+            "source": "saved",
+            "summary_version": SUMMARY_FORMAT_VERSION,
+            "status": status,
+            "created_at": stored["created_at"] if stored is not None and stored["id"] == version_id else None,
+            "version_id": version_id,
+            "legacy": False,
+            # False when this new version is partial and a complete summary
+            # (new or legacy) therefore stays the one shown on reopening.
+            "is_current": current is not None and current.get("version_id") == version_id,
+        }
+
+    def _generate_summary(self, document: Any, segments: List[Any]) -> Tuple[Dict[str, Any], bool]:
+        """Run the existing map/reduce summary pipeline. Returns (payload, degraded)."""
+        document_id = document["id"]
         groups: List[List[Dict[str, Any]]] = []
         current: List[Dict[str, Any]] = []
         current_len = 0
@@ -934,9 +1081,9 @@ class DocumentService:
             "model_used": model_used,
             "cached": False,
         }
-        if overview:
-            self.db.save_summary(document_id, payload)
-        return payload
+        # Degraded: the model was unavailable, or a section or the consolidation
+        # step failed and an extractive or concatenated fallback was used.
+        return payload, generation_failed
 
     @staticmethod
     def _clean_summary_text(text: str) -> str:

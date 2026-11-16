@@ -18,6 +18,7 @@ from app.schemas.models import (
     HealthResponse,
     OverviewRequest,
     ResearchSession,
+    SavedSummaryEnvelope,
     SearchRequest,
     SessionCreateRequest,
     SessionUpdateRequest,
@@ -26,7 +27,13 @@ from app.schemas.models import (
     SummaryResponse,
     UploadResult,
 )
-from app.services.document_service import ComparisonOutputError, DocumentService, OverviewOutputError
+from app.services.document_service import (
+    ComparisonOutputError,
+    DocumentService,
+    OverviewOutputError,
+    SummaryGenerationError,
+    SummaryInProgressError,
+)
 from app.services.evaluation import run_evaluation
 
 router = APIRouter()
@@ -101,10 +108,25 @@ def download_document(document_id: str, download: bool = Query(default=False)) -
     )
 
 
-@router.post("/documents/{document_id}/summary", response_model=SummaryResponse)
-def summarize_document(document_id: str) -> Dict[str, Any]:
+@router.get("/documents/{document_id}/summary", response_model=SavedSummaryEnvelope)
+def get_saved_summary(document_id: str) -> Dict[str, Any]:
+    """Return the saved summary (or null). Never calls the model."""
     try:
-        return service.summarize_document(document_id)
+        return {"document_id": document_id, "summary": service.get_saved_summary(document_id)}
+    except ValueError as exc:
+        raise _http_error(exc, status.HTTP_404_NOT_FOUND) from exc
+
+
+@router.post("/documents/{document_id}/summary", response_model=SummaryResponse)
+def summarize_document(document_id: str, refresh: bool = Query(default=False)) -> Dict[str, Any]:
+    """Without refresh: return the saved summary or create one. With refresh=true:
+    always generate fresh content; a failed attempt leaves the saved summary unchanged."""
+    try:
+        return service.summarize_document(document_id, refresh=refresh)
+    except SummaryInProgressError as exc:
+        raise _http_error(exc, status.HTTP_409_CONFLICT) from exc
+    except SummaryGenerationError as exc:
+        raise _http_error(exc, status.HTTP_503_SERVICE_UNAVAILABLE) from exc
     except ValueError as exc:
         raise _http_error(exc, status.HTTP_404_NOT_FOUND) from exc
 

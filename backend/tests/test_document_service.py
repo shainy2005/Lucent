@@ -166,7 +166,7 @@ def test_long_document_with_indexed_text_on_every_page_is_not_marked_partial(ser
     assert cached["coverage_note"] == result["coverage_note"]
 
 
-def test_legacy_cached_summary_is_replaced_with_versioned_summary(service, monkeypatch):
+def test_legacy_v1_summary_is_kept_and_refresh_adds_a_new_version(service, monkeypatch):
     document_id = _add_summary_document(service, 1, [(1, "The evidence identifies a reliable water source.")])
     service.db.save_summary(
         document_id,
@@ -184,17 +184,31 @@ def test_legacy_cached_summary_is_replaced_with_versioned_summary(service, monke
         (document_id,),
     )
     service.db.connection.commit()
-    _mock_summary_generation(
+    legacy_before = tuple(service.db.get_summary(document_id))
+    prompts = _mock_summary_generation(
         service,
         monkeypatch,
         json.dumps({"overview": "The source identifies a reliable water source [p.1].", "key_points": []}),
     )
 
-    result = service.summarize_document(document_id)
+    # Opening the document shows the v1 summary as-is; it is never regenerated automatically.
+    shown = service.summarize_document(document_id)
+    assert shown["legacy"] is True
+    assert shown["summary_version"] == 1
+    assert shown["overview"] == "The provided text is a summary of a document excerpt."
+    assert prompts == []
 
-    assert result["cached"] is False
-    assert "provided text is a summary" not in result["overview"].lower()
-    assert service.db.get_summary(document_id)["summary_version"] == 2
+    # An explicit refresh generates fresh content and stores it as a new version.
+    refreshed = service.summarize_document(document_id, refresh=True)
+    assert refreshed["cached"] is False
+    assert refreshed["legacy"] is False
+    assert "provided text is a summary" not in refreshed["overview"].lower()
+    assert len(service.db.list_summary_versions(document_id)) == 1
+    assert service.get_saved_summary(document_id)["source"] == "saved"
+
+    # The legacy row itself is untouched.
+    assert tuple(service.db.get_summary(document_id)) == legacy_before
+    assert service.db.get_summary(document_id)["summary_version"] == 1
 
 
 def test_validate_pdf_lifecycle(service):
