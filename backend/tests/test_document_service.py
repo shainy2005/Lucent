@@ -82,6 +82,7 @@ def _mock_summary_generation(service, monkeypatch, response):
         return response
 
     monkeypatch.setattr(service.client, "generate_summary", generate_summary)
+    monkeypatch.setattr(service.client, "generate_notes", generate_summary)
     return prompts
 
 
@@ -107,8 +108,12 @@ def test_summary_is_structured_grounded_and_removes_generic_intro(service, monke
     result = service.summarize_document(document_id)
 
     assert "provided text is a summary" not in result["overview"].lower()
-    assert result["overview"] == "Rainfall raises downstream river levels through the watershed [p.1]."
-    assert result["key_points"] == ["The watershed connects rainfall to downstream river levels [p.1]."]
+    # Inline page markers move out of the reading text into the Sources section.
+    assert result["overview"] == "Rainfall raises downstream river levels through the watershed."
+    assert result["key_points"] == ["The watershed connects rainfall to downstream river levels."]
+    assert result["sections"] == [
+        {"heading": "Key points", "points": ["The watershed connects rainfall to downstream river levels."], "pages": []}
+    ]
     assert "SOURCE PASSAGES:" in prompts[0]["user"]
     assert evidence in prompts[0]["user"]
     assert "Use only the supplied evidence passages" in prompts[0]["system"]
@@ -349,33 +354,41 @@ def test_java_hidden_result_field_answer_uses_subclass_field_and_prompt_explains
 
 
 def _mock_study_generation(service, monkeypatch, response):
+    """Patch the study model call. ``response`` may be a string or a list of
+    strings returned on successive calls."""
     monkeypatch.setattr(
         service.client,
         "status",
         lambda: {"generation_available": True, "generation_model": service.client.model},
     )
-    prompts = {}
+    prompts = {"calls": 0}
+    responses = list(response) if isinstance(response, list) else None
 
-    def generate(system_prompt, user_prompt):
+    def generate_json(system_prompt, user_prompt):
         prompts["system"] = system_prompt
         prompts["user"] = user_prompt
+        prompts["calls"] += 1
+        if responses is not None:
+            return responses[min(prompts["calls"] - 1, len(responses) - 1)]
         return response
 
-    monkeypatch.setattr(service.client, "generate", generate)
+    monkeypatch.setattr(service.client, "generate_json", generate_json)
     return prompts
+
+
+def _mcq(question, options, correct, source=1, explanation="The subclass field hides the parent field."):
+    return {"question": question, "options": options, "correct_answer": correct, "explanation": explanation, "source": source}
 
 
 def test_study_mcq_generation_validates_four_options_and_selected_document_source(service, monkeypatch):
     evidence = "Java fields declared in a subclass hide fields of the same name in a parent class."
     _add_answer_evidence(service, evidence, page_number=5)
     document = service.db.list_documents()[0]
-    response = (
-        '{"supported":true,"message":"","items":[{"question":"What happens to the parent field?",'
-        '"options":[{"id":"a","text":"It is hidden"},{"id":"b","text":"It is deleted"},'
-        '{"id":"c","text":"It is copied"},{"id":"d","text":"It becomes static"}],'
-        '"correct_option_id":"a","explanation":"The subclass field hides the parent field.",'
-        '"page_number":5}]}'
-    )
+    response = json.dumps({"supported": True, "items": [
+        _mcq("What happens to a parent class field when a subclass declares a field with the same name?",
+             ["It is hidden by the subclass field", "It is deleted", "It is copied", "It becomes static"],
+             "It is hidden by the subclass field"),
+    ]})
     prompts = _mock_study_generation(service, monkeypatch, response)
 
     result = service.generate_study_content(document["id"], "mcq")
@@ -383,52 +396,126 @@ def test_study_mcq_generation_validates_four_options_and_selected_document_sourc
     assert result["supported"] is True
     assert result["document_id"] == document["id"]
     assert result["document_name"] == "26A - W05 - MCQ - Final"
-    assert result["items"][0]["page_number"] == 5
-    assert len(result["items"][0]["options"]) == 4
-    assert result["items"][0]["correct_option_id"] == "a"
-    assert "[Page 5]" in prompts["user"]
-    assert "Selected document: 26A - W05 - MCQ - Final" in prompts["user"]
+    item = result["items"][0]
+    # The page comes from the passage Lucent supplied, never from the model.
+    assert item["page_number"] == 5
+    assert item["segment_id"] == "answer-evidence-5"
+    assert evidence[:40] in item["source_excerpt"]
+    assert len(item["options"]) == 4
+    assert {option["id"] for option in item["options"]} == {"a", "b", "c", "d"}
+    correct = next(option for option in item["options"] if option["id"] == item["correct_option_id"])
+    assert correct["text"] == "It is hidden by the subclass field"
+    assert "[S1 | page 5]" in prompts["user"]
+    assert "Document: 26A - W05 - MCQ - Final" in prompts["user"]
 
 
-def test_study_generation_rejects_wrong_option_count_and_fabricated_page(service, monkeypatch):
+def test_quiz_item_without_page_number_is_accepted_using_its_cited_passage(service, monkeypatch):
+    """The real failure: llama3.2 omitted page_number and returned a numeric answer id."""
+    evidence = "The SDN controller can add, update and delete flow rules in the flow table of a switch."
+    document_id = _add_answer_evidence(service, evidence, page_number=7)
+    response = json.dumps({"supported": True, "items": [{
+        "question": "What can the SDN controller do to flow rules in a switch flow table?",
+        "options": [{"id": 1, "text": "Only read them"}, {"id": 2, "text": "Add, update and delete them"},
+                    {"id": 3, "text": "Encrypt them"}, {"id": 4, "text": "Compress them"}],
+        "correct_option_id": 2,
+        "explanation": "The controller can add, update and delete flow rules in the flow table.",
+    }]})
+    _mock_study_generation(service, monkeypatch, response)
+
+    result = service.generate_study_content(document_id, "quiz")
+
+    assert result["supported"] is True
+    item = result["items"][0]
+    assert item["page_number"] == 7
+    correct = next(option for option in item["options"] if option["id"] == item["correct_option_id"])
+    assert correct["text"] == "Add, update and delete them"
+
+
+def test_quiz_excludes_invalid_items_but_keeps_valid_ones(service, monkeypatch):
+    evidence = (
+        "Network Function Virtualization replaces physical network devices such as firewalls and routers with "
+        "software running on standard servers, switches and storage."
+    )
+    document_id = _add_answer_evidence(service, evidence, page_number=2)
+    good = _mcq("What does Network Function Virtualization replace physical network devices with?",
+                ["Software running on standard servers", "Optical cables", "Paper records", "Satellite links"],
+                "Software running on standard servers", explanation="NFV replaces devices with software on standard servers.")
+    wrong_count = _mcq("Which devices can NFV replace?", ["Firewalls", "Monitors"], "Firewalls")
+    fabricated = _mcq("Which physical devices does NFV replace with software?",
+                      ["Firewalls and routers", "Keyboards", "Printers", "Speakers"], "Firewalls and routers", source=99)
+    fabricated["page_number"] = 99
+    bad_answer = _mcq("What runs network functions in NFV?", ["Servers", "Cables", "Paper", "Radios"], "Satellites")
+    ungrounded = _mcq("Who invented the transistor?", ["Bardeen", "Edison", "Tesla", "Ohm"], "Bardeen",
+                      explanation="Bardeen co-invented the transistor at Bell Labs.")
+    reordered = _mcq("What does NFV separate?",
+                     ["Hardware from network software", "Network software from hardware", "Routers", "Firewalls"],
+                     "Hardware from network software")
+    response = json.dumps({"supported": True, "items": [good, wrong_count, fabricated, bad_answer, ungrounded, reordered]})
+    _mock_study_generation(service, monkeypatch, response)
+
+    result = service.generate_study_content(document_id, "quiz")
+
+    questions = [item["question"] for item in result["items"]]
+    assert questions[0] == good["question"]
+    # Source 99 / page 99 is never trusted: an item is kept only when its text is
+    # verifiably contained in a supplied passage, and its page is then page 2.
+    assert all(item["page_number"] == 2 for item in result["items"])
+    assert "Who invented the transistor?" not in questions
+    assert "Which devices can NFV replace?" not in questions
+    assert "What runs network functions in NFV?" not in questions
+    assert "What does NFV separate?" not in questions
+    assert result["excluded"] >= 4
+    assert "excluded" in result["message"]
+
+
+def test_study_generation_retries_once_then_reports_unverifiable_output(service, monkeypatch):
     evidence = "A grounded passage with an indexed explanation of one concept."
-    _add_answer_evidence(service, evidence, page_number=2)
-    document_id = service.db.list_documents()[0]["id"]
+    document_id = _add_answer_evidence(service, evidence, page_number=2)
+    ungrounded = json.dumps({"supported": True, "items": [
+        _mcq("What is the capital of France?", ["Paris", "Rome", "Oslo", "Bern"], "Paris", explanation="Paris is the capital."),
+    ]})
+    prompts = _mock_study_generation(service, monkeypatch, ungrounded)
 
-    wrong_option_count = (
-        '{"supported":true,"items":[{"question":"Q","options":[{"id":"a","text":"A"}],'
-        '"correct_option_id":"a","explanation":"Because.","page_number":2}]}'
-    )
-    _mock_study_generation(service, monkeypatch, wrong_option_count)
     try:
         service.generate_study_content(document_id, "quiz")
-        assert False, "multiple-choice content without four choices must fail validation"
+        assert False, "ungrounded questions must never be shown"
     except ValueError as exc:
-        assert "exactly four" in str(exc)
+        assert "clearly supported by this document" in str(exc)
+    # Bounded: never more than the maximum number of attempts.
+    assert prompts["calls"] == 2
 
-    fabricated_page = (
-        '{"supported":true,"items":[{"question":"Q","options":[{"id":"a","text":"A"},'
-        '{"id":"b","text":"B"},{"id":"c","text":"C"},{"id":"d","text":"D"}],'
-        '"correct_option_id":"a","explanation":"Because.","page_number":99}]}'
-    )
-    _mock_study_generation(service, monkeypatch, fabricated_page)
-    try:
-        service.generate_study_content(document_id, "quiz")
-        assert False, "citation pages must come from indexed source pages"
-    except ValueError as exc:
-        assert "page not present" in str(exc)
 
-    invalid_answer = (
-        '{"supported":true,"items":[{"question":"Q","options":[{"id":"a","text":"A"},'
-        '{"id":"b","text":"B"},{"id":"c","text":"C"},{"id":"d","text":"D"}],'
-        '"correct_option_id":"z","explanation":"Because.","page_number":2}]}'
+def test_study_generation_recovers_from_malformed_first_reply(service, monkeypatch):
+    evidence = "Flashcards help learners recall the definition of photosynthesis, which converts light into chemical energy."
+    document_id = _add_answer_evidence(service, evidence, page_number=4)
+    valid = json.dumps({"supported": True, "items": [
+        {"question": "What does photosynthesis convert light into?", "answer": "Photosynthesis converts light into chemical energy.", "source": 1},
+        {"question": "What does photosynthesis convert light into?", "answer": "Chemical energy.", "source": 1},
+    ]})
+    prompts = _mock_study_generation(service, monkeypatch, ["not json at all", valid])
+
+    result = service.generate_study_content(document_id, "flashcards")
+
+    assert prompts["calls"] == 2
+    assert result["supported"] is True
+    # Duplicate cards are removed.
+    assert len(result["items"]) == 1
+    assert result["items"][0]["page_number"] == 4
+
+
+def test_study_generation_only_uses_the_selected_document(service, monkeypatch):
+    selected = _add_answer_evidence(service, "Selected document passage about mitochondria producing ATP energy.", page_number=1)
+    other = service.db.add_document(
+        name="Other", file_name="other.pdf", file_hash="other-doc", size_bytes=1, page_count=1,
+        file_path="unused-in-test.pdf", status="processed",
     )
-    _mock_study_generation(service, monkeypatch, invalid_answer)
-    try:
-        service.generate_study_content(document_id, "quiz")
-        assert False, "correct answers must identify one of the returned options"
-    except ValueError as exc:
-        assert "match one of the four options" in str(exc)
+    service.db.save_segments(other, [{"id": "other-1", "page_number": 1, "text": "SECRET_OTHER_DOCUMENT text about volcanoes and lava flows."}])
+    prompts = _mock_study_generation(service, monkeypatch, json.dumps({"supported": False, "message": "x", "items": []}))
+
+    service.generate_study_content(selected, "flashcards")
+
+    assert "SECRET_OTHER_DOCUMENT" not in prompts["user"]
+    assert "mitochondria" in prompts["user"]
 
 
 def test_study_generation_reports_empty_and_unsupported_evidence(service, monkeypatch):

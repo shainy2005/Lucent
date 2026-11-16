@@ -194,6 +194,16 @@ class FakeOllamaClient(OllamaClient):
         self.calls.append({"method": "generate_summary", "system": system_prompt, "user": user_prompt})
         return self.SUMMARY_TEXT
 
+    def generate_notes(self, system_prompt: str, user_prompt: str) -> str:
+        self.calls.append({"method": "generate_notes", "system": system_prompt, "user": user_prompt})
+        return self.SUMMARY_TEXT
+
+    STUDY_TEXT = json.dumps({"supported": False, "message": "Deterministic test study response.", "items": []})
+
+    def generate_json(self, system_prompt: str, user_prompt: str) -> str:
+        self.calls.append({"method": "generate_json", "system": system_prompt, "user": user_prompt})
+        return self.STUDY_TEXT
+
     def _generate(self, *args: Any, **kwargs: Any) -> str:  # pragma: no cover - safety net
         raise AssertionError("FakeOllamaClient must never perform a real Ollama HTTP request.")
 

@@ -26,9 +26,25 @@ def test_summary_generation_sets_output_budget(monkeypatch):
     result = OllamaClient().generate_summary("system", "source")
 
     assert result == '{"overview":"Grounded summary."}'
-    assert requests[0]["payload"]["options"]["num_ctx"] == 4096
-    assert requests[0]["payload"]["options"]["num_predict"] == 700
+    # 8192 tokens: the old 4096 window silently truncated long prompts.
+    assert requests[0]["payload"]["options"]["num_ctx"] == 8192
+    assert requests[0]["payload"]["options"]["num_predict"] == 1400
     assert requests[0]["payload"]["format"] == "json"
+
+
+def test_study_json_generation_uses_json_mode_and_large_context(monkeypatch):
+    requests = []
+
+    def post(url, json, timeout):
+        requests.append(json)
+        return MockResponse({"message": {"content": '{"supported":true,"items":[]}'}, "done_reason": "stop"})
+
+    monkeypatch.setattr("app.providers.ollama_client.httpx.post", post)
+
+    assert OllamaClient().generate_json("system", "prompt") == '{"supported":true,"items":[]}'
+    assert requests[0]["format"] == "json"
+    assert requests[0]["options"]["num_ctx"] == 8192
+    assert requests[0]["options"]["num_predict"] >= 3000
 
 
 def test_summary_generation_surfaces_model_output_truncation(monkeypatch):

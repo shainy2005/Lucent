@@ -53,6 +53,8 @@ class AskResponse(BaseModel):
 class StudyGenerateRequest(BaseModel):
     document_id: str = Field(..., min_length=1)
     tool: Literal["smart-notes", "mcq", "flashcards", "quiz"]
+    # Optional number of items; the service clamps it to 3-12.
+    count: Optional[int] = Field(default=None, ge=3, le=12)
 
 
 class UploadResult(BaseModel):
@@ -133,9 +135,32 @@ class ResearchSession(BaseModel):
     turns: List[SessionTurn] = Field(default_factory=list)
 
 
+class SummarySection(BaseModel):
+    heading: str
+    points: List[str] = Field(default_factory=list)
+    pages: List[int] = Field(default_factory=list)
+
+
+class SummaryTerm(BaseModel):
+    term: str
+    definition: str
+
+
+class SummaryRequest(BaseModel):
+    # Optional reader instructions, e.g. "exam-oriented revision notes".
+    instructions: Optional[str] = Field(default=None, max_length=600)
+    length: Literal["auto", "short", "detailed"] = "auto"
+
+
 class SummaryResponse(BaseModel):
     document_id: str
+    title: str = ""
     overview: str
+    sections: List[SummarySection] = Field(default_factory=list)
+    terms: List[SummaryTerm] = Field(default_factory=list)
+    instructions: str = ""
+    length: str = "auto"
+    word_count: int = 0
     key_points: List[str]
     findings: str
     citations: List[PassageReference]
@@ -158,6 +183,19 @@ class SummaryResponse(BaseModel):
 class SavedSummaryEnvelope(BaseModel):
     document_id: str
     summary: Optional[SummaryResponse] = None
+
+
+class SummaryVersionInfo(BaseModel):
+    version_id: str
+    created_at: str
+    status: str
+    summary_version: int
+    title: str = ""
+    instructions: str = ""
+    length: str = "auto"
+    word_count: int = 0
+    legacy: bool = False
+    is_current: bool = False
 
 
 class OverviewRequest(BaseModel):

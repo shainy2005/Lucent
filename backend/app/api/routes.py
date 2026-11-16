@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from typing import Optional
+
+from fastapi import APIRouter, Body, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
 from app.config import DATA_DIR, EMBEDDING_MODEL, OLLAMA_MODEL
@@ -24,7 +26,9 @@ from app.schemas.models import (
     SessionUpdateRequest,
     StudyGenerateRequest,
     StatusResponse,
+    SummaryRequest,
     SummaryResponse,
+    SummaryVersionInfo,
     UploadResult,
 )
 from app.services.document_service import (
@@ -35,6 +39,7 @@ from app.services.document_service import (
     SummaryInProgressError,
 )
 from app.services.evaluation import run_evaluation
+from app.services.study import StudyOutputError
 
 router = APIRouter()
 service = DocumentService()
@@ -117,12 +122,44 @@ def get_saved_summary(document_id: str) -> Dict[str, Any]:
         raise _http_error(exc, status.HTTP_404_NOT_FOUND) from exc
 
 
-@router.post("/documents/{document_id}/summary", response_model=SummaryResponse)
-def summarize_document(document_id: str, refresh: bool = Query(default=False)) -> Dict[str, Any]:
-    """Without refresh: return the saved summary or create one. With refresh=true:
-    always generate fresh content; a failed attempt leaves the saved summary unchanged."""
+@router.get("/documents/{document_id}/summary/versions", response_model=List[SummaryVersionInfo])
+def list_summary_versions(document_id: str) -> List[Dict[str, Any]]:
     try:
-        return service.summarize_document(document_id, refresh=refresh)
+        return service.list_summary_versions(document_id)
+    except ValueError as exc:
+        raise _http_error(exc, status.HTTP_404_NOT_FOUND) from exc
+
+
+@router.get("/documents/{document_id}/summary/versions/{version_id}", response_model=SummaryResponse)
+def get_summary_version(document_id: str, version_id: str) -> Dict[str, Any]:
+    try:
+        return service.get_summary_version(document_id, version_id)
+    except ValueError as exc:
+        raise _http_error(exc, status.HTTP_404_NOT_FOUND) from exc
+
+
+@router.post("/documents/{document_id}/summary/versions/{version_id}/restore", response_model=SummaryResponse)
+def restore_summary_version(document_id: str, version_id: str) -> Dict[str, Any]:
+    try:
+        return service.restore_summary_version(document_id, version_id)
+    except ValueError as exc:
+        raise _http_error(exc, status.HTTP_400_BAD_REQUEST) from exc
+
+
+@router.post("/documents/{document_id}/summary", response_model=SummaryResponse)
+def summarize_document(
+    document_id: str,
+    refresh: bool = Query(default=False),
+    payload: Optional[SummaryRequest] = Body(default=None),
+) -> Dict[str, Any]:
+    """Without refresh: return the saved summary or create one. With refresh=true,
+    custom instructions or a non-default length: always generate fresh content.
+    A failed attempt leaves the saved summary unchanged."""
+    options = payload or SummaryRequest()
+    try:
+        return service.summarize_document(
+            document_id, refresh=refresh, instructions=options.instructions, length=options.length
+        )
     except SummaryInProgressError as exc:
         raise _http_error(exc, status.HTTP_409_CONFLICT) from exc
     except SummaryGenerationError as exc:
@@ -193,7 +230,9 @@ def ask_question(payload: AskRequest) -> Dict[str, Any]:
 @router.post("/study/generate")
 def generate_study_content(payload: StudyGenerateRequest) -> Dict[str, Any]:
     try:
-        return service.generate_study_content(payload.document_id, payload.tool)
+        return service.generate_study_content(payload.document_id, payload.tool, payload.count)
+    except StudyOutputError as exc:
+        raise _http_error(exc, status.HTTP_502_BAD_GATEWAY) from exc
     except ValueError as exc:
         raise _http_error(exc, status.HTTP_400_BAD_REQUEST) from exc
     except RuntimeError as exc:

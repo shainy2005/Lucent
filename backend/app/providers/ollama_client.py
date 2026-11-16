@@ -8,6 +8,7 @@ import numpy as np
 from app.config import (
     EMBED_TIMEOUT_SECONDS,
     EMBEDDING_MODEL,
+    GENERATION_NUM_CTX,
     OLLAMA_BASE_URL,
     OLLAMA_HEALTH_TIMEOUT_SECONDS,
     OLLAMA_MODEL,
@@ -25,6 +26,15 @@ def _model_matches(available: Sequence[str], wanted: str) -> bool:
         if current.split(":")[0] == wanted_base:
             return True
     return False
+
+
+class OutputTruncatedError(ValueError):
+    """The model stopped at its output token limit, so the reply is incomplete.
+    ``partial`` holds the incomplete text so callers may salvage complete items."""
+
+    def __init__(self, message: str, partial: str = "") -> None:
+        super().__init__(message)
+        self.partial = partial
 
 
 class OllamaClient:
@@ -102,13 +112,33 @@ class OllamaClient:
         raise ValueError("Ollama embedding response did not contain a vector")
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:
-        return self._generate(system_prompt, user_prompt, {"temperature": 0.2, "num_ctx": 4096})
+        return self._generate(system_prompt, user_prompt, {"temperature": 0.2, "num_ctx": GENERATION_NUM_CTX})
 
     def generate_summary(self, system_prompt: str, user_prompt: str) -> str:
         return self._generate(
             system_prompt,
             user_prompt,
-            {"temperature": 0.2, "num_ctx": 4096, "num_predict": 700},
+            {"temperature": 0.2, "num_ctx": GENERATION_NUM_CTX, "num_predict": 1400},
+            response_format="json",
+        )
+
+    def generate_notes(self, system_prompt: str, user_prompt: str) -> str:
+        """Condensed notes for one part of a long document (summary map step).
+        A tighter output budget: dense pages otherwise produce endless notes."""
+        return self._generate(
+            system_prompt,
+            user_prompt,
+            {"temperature": 0.2, "num_ctx": GENERATION_NUM_CTX, "num_predict": 900},
+            response_format="json",
+        )
+
+    def generate_json(self, system_prompt: str, user_prompt: str) -> str:
+        """Structured output for study tools. Ollama's JSON mode guarantees
+        syntactically valid JSON; the caller still validates every field."""
+        return self._generate(
+            system_prompt,
+            user_prompt,
+            {"temperature": 0.4, "num_ctx": GENERATION_NUM_CTX, "num_predict": 3200},
             response_format="json",
         )
 
@@ -137,9 +167,10 @@ class OllamaClient:
         )
         response.raise_for_status()
         data = response.json()
+        content = str(data.get("message", {}).get("content", "")).strip()
         if data.get("done_reason") == "length":
-            raise ValueError("Ollama stopped the summary at its output token limit.")
-        return str(data.get("message", {}).get("content", "")).strip()
+            raise OutputTruncatedError("Ollama stopped the response at its output token limit.", partial=content)
+        return content
 
     @staticmethod
     def cosine_similarity(a: List[float], b: List[float]) -> float:

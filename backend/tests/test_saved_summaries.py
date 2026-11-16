@@ -47,6 +47,7 @@ def _model(service, monkeypatch, overview="Rainfall raises downstream river leve
         return json.dumps({"overview": overview, "key_points": [f"Detail for: {overview}"]})
 
     monkeypatch.setattr(service.client, "generate_summary", generate_summary)
+    monkeypatch.setattr(service.client, "generate_notes", generate_summary)
     return calls
 
 

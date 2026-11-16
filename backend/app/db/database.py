@@ -504,6 +504,14 @@ class DocumentDatabase:
             ).fetchone()
         return row
 
+    def get_summary_version(self, document_id: str, version_id: str) -> Optional[sqlite3.Row]:
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT * FROM summary_versions WHERE document_id = ? AND id = ?",
+                (document_id, version_id),
+            ).fetchone()
+        return row
+
     def list_summary_versions(self, document_id: str) -> List[sqlite3.Row]:
         with self._lock:
             rows = self.connection.execute(

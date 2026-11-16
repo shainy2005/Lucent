@@ -18,7 +18,10 @@ RETRIEVAL_MIN_SCORE = float(os.getenv("LUCENT_RETRIEVAL_MIN_SCORE", "0.12"))
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text:latest")
-OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180"))
+OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "240"))
+# Context window for generation. 4096 tokens truncated the study and comparison
+# prompts (about 12k characters of evidence), so the model never saw all of it.
+GENERATION_NUM_CTX = int(os.getenv("LUCENT_NUM_CTX", "8192"))
 EMBED_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_EMBED_TIMEOUT_SECONDS", "60"))
 OLLAMA_HEALTH_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_HEALTH_TIMEOUT_SECONDS", "8"))
 
